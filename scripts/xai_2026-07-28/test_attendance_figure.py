@@ -67,6 +67,42 @@ def test_attendance_figure():
             plt.close(namespace.get("_attendance_fig"))
 
 
+def test_symile_paper_figures():
+    root = Path(__file__).resolve().parents[2]
+    notebook = root / "notebooks/modality_attendance/symile/symile_modattendance_posthoc.ipynb"
+    cells = json.loads(notebook.read_text())["cells"]
+    runs = pd.DataFrame([
+        dict(run_id=f"{alpha}/{seed}", impl_name="vanilla" if pd.isna(alpha) else "fixed_scaling",
+             alpha=alpha, seed=seed, best_val_auc=0.78 + seed / 1000, modality_balance=0.55)
+        for alpha in [np.nan, *np.linspace(0, 1, 9)] for seed in range(6)
+    ])
+    strata = pd.DataFrame([
+        dict(run_id=run.run_id, method=method, source="canonical", mode="abs", direction="del",
+             stratum="all", q_max=0.2, n=148, gain_norm=(run.seed + offset) / 100)
+        for run in runs.itertuples() for method, offset in [("tabular", 12), ("image", -8)]
+    ])
+    namespace = dict(BASE_PATH=str(root), ART_PATH="/memory", SUMMARIES_PATH="/memory/summaries")
+    markers = ("@@ATTENDANCE_FIGURE@@", "@@FIXED_FAITHFULNESS_FIGURE@@")
+    with patch.object(pd, "read_csv", side_effect=[runs, runs, strata]), patch.object(Path, "mkdir"), \
+            patch.object(Figure, "savefig", autospec=True) as save, patch.object(plt, "show"), patch("builtins.print"):
+        try:
+            for marker in markers:
+                source, = ["".join(c["source"]) for c in cells if c["source"] and marker in c["source"][0]]
+                exec(compile(source, str(notebook), "exec"), namespace)
+            prediction, faithfulness = [call.args[0] for call in save.call_args_list]
+            assert prediction.get_figwidth() == faithfulness.get_figwidth()
+            label = prediction.axes[-1].xaxis.label
+            ax = faithfulness.axes[0]
+            assert label.get_text() == ax.get_xlabel() and label.get_size() == ax.xaxis.label.get_size()
+            np.testing.assert_array_equal(prediction.axes[-1].get_xlim(), ax.get_xlim())
+            assert [len(series.get_offsets()) for series in ax.collections] == [42, 42]
+            assert len(prediction.axes[0].containers[0].lines[0].get_ydata()) == 7
+        finally:
+            plt.close(namespace.get("_attendance_fig"))
+            plt.close(namespace.get("fig"))
+
+
 if __name__ == "__main__":
     test_attendance_figure()
-    print("PASS: aligned AUC/balance panels preserve seed SD, Vanilla references and separate unimodal endpoints.")
+    test_symile_paper_figures()
+    print("PASS: attendance panels preserve seed SD and controls. Both SYMILE paper figures share the same style.")

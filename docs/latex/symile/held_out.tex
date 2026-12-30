@@ -1,0 +1,19 @@
+% Source: artifacts/symile/processed/statest/test_contrasts.csv (selected panel, Vanilla baseline) and SYMILE_REPORT T04/G02.
+\begin{table*}[t]
+\centering\footnotesize
+\caption{Paired held-out differences from Vanilla on SYMILE at the setting selected by mean validation AUC within each strategy.}
+\label{tab:statistical_comparison_symile}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrcrrr@{}}
+\toprule
+Strategy & Setting & $\Delta$AUC & 95\% CI for $\Delta$AUC &
+Fav.\ seeds & $\Delta$Brier & $\Delta$ECE \\
+\midrule
+Fixed Scaling & $\alpha=0.875$ & $-0.0023$ & $[-0.01274, +0.00790]$ & 1/6 & $-0.0029$ & $+0.0064^{*}$ \\
+Learnable Scaling & $\alpha_0=0.9$ & $+0.0015$ & $[-0.00938, +0.01285]$ & 2/6 & $-0.0059^{*}$ & $+0.0044$ \\
+Loss Regularization & $\lambda=10^{-5}$ & $+0.0023$ & $[-0.00126, +0.00575]$ & 3/6 & $+0.0028^{*}$ & $-0.0071^{*}$ \\
+Controlled Fusion & $\delta=0.25$ & $+0.0124$ & $[-0.00151, +0.02628]$ & 5/6 & $-0.0025$ & $-0.0366^{*}$ \\
+Adaptive Gating & $\eta=0.1$ & $+0.0050$ & $[-0.00587, +0.01613]$ & 5/6 & $-0.0143^{*}$ & $-0.0590^{*}$ \\
+\bottomrule
+\end{tabular*}\par\smallskip
+\parbox{\linewidth}{\scriptsize Differences are strategy minus Vanilla on 2,242 test admissions from 1,917 patients. Intervals are pointwise paired patient-bootstrap intervals conditional on the fitted models. Fav.\ seeds counts positive paired AUC differences. An asterisk denotes Holm-adjusted patient-block $p<0.05$ across the selected panel's contrasts and metrics. All five adjusted AUC $p$-values equal 1.0000. Negative Brier and ECE differences favor the strategy.}
+\end{table*}

@@ -1,0 +1,48 @@
+% Source: SYMILE_REPORT P01-P06 and X01-X06. Validation registry, faithfulness_strata.csv and per-run lore_sa_persample CSVs under artifacts/symile/processed/.
+\begin{table*}[t]
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\caption{SYMILE validation discrimination, measured dependence and explanation quality across attendance settings. Each row gives the mean over six seeds at one setting.}
+\label{tab:symile_attendance_sweeps}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}ll*{8}{r}@{}}
+\toprule
+& & \multicolumn{2}{c}{Prediction and dependence}
+    & \multicolumn{3}{c}{Deletion gain, $Q=0.20$}
+    & \multicolumn{3}{c}{LORE} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-7}\cmidrule(l){8-10}
+Strategy & Setting & AUC & MB & Perm.\ tab. & Grad.\ tab. & Grad-CAM &
+Coverage & Length & Agreement \\
+\midrule
+Vanilla & -- & 0.8007 & 0.5762 & 0.1610 & 0.1121 & $-0.0959$ & 1.0000 & 8.0389 & 0.8475 \\
+\midrule
+Fixed Scaling ($\alpha$) & 0.125 & 0.7783 & 0.6611 & 0.1878 & 0.1255 & 0.0034 & 0.8250 & 6.0696 & 0.8693 \\
+ & 0.250 & 0.7824 & 0.7501 & 0.2194 & 0.1548 & $-0.0005$ & 0.9194 & 6.4461 & 0.8664 \\
+ & 0.375 & 0.7911 & 0.5578 & 0.1812 & 0.1250 & $-0.0121$ & 0.9222 & 6.9226 & 0.8641 \\
+ & 0.500 & 0.7961 & 0.5608 & 0.1732 & 0.1171 & $-0.0644$ & 0.9694 & 7.0872 & 0.8552 \\
+ & 0.625 & 0.8007 & 0.5549 & 0.1877 & 0.1232 & $-0.0710$ & 0.9917 & 7.5655 & 0.8527 \\
+ & 0.750 & 0.8064 & 0.5654 & 0.2097 & 0.1377 & $-0.0469$ & 1.0000 & 8.0222 & 0.8439 \\
+ & 0.875 & 0.8080 & 0.5474 & 0.2527 & 0.1639 & $-0.0367$ & 1.0000 & 9.1111 & 0.8396 \\
+\midrule
+Learnable Scaling ($\alpha_0$) & 0.1 & 0.7723 & 0.7022 & 0.1534 & 0.1044 & $-0.0090$ & 0.7861 & 6.2347 & 0.8711 \\
+ & 0.3 & 0.7853 & 0.6113 & 0.1876 & 0.1265 & 0.0589 & 0.8583 & 6.5555 & 0.8647 \\
+ & 0.5 & 0.7957 & 0.5587 & 0.1577 & 0.1055 & $-0.0786$ & 0.9611 & 6.9112 & 0.8548 \\
+ & 0.7 & 0.8049 & 0.5581 & 0.1954 & 0.1270 & $-0.0611$ & 1.0000 & 7.9333 & 0.8475 \\
+ & 0.9 & 0.8057 & 0.5758 & 0.2565 & 0.1673 & $-0.0601$ & 1.0000 & 9.0667 & 0.8479 \\
+\midrule
+Loss Regularization ($\lambda$) & 0 & 0.7991 & 0.5860 & 0.1618 & 0.1121 & $-0.0915$ & 1.0000 & 7.8111 & 0.8466 \\
+ & $10^{-5}$ & 0.8017 & 0.5762 & 0.1955 & 0.1363 & $-0.0386$ & 0.9972 & 7.6375 & 0.8460 \\
+ & $10^{-4}$ & 0.7993 & 0.5975 & 0.1897 & 0.1323 & $-0.0600$ & 1.0000 & 7.8444 & 0.8459 \\
+ & $10^{-3}$ & 0.8002 & 0.5915 & 0.1910 & 0.1306 & $-0.0932$ & 1.0000 & 7.9806 & 0.8408 \\
+ & $10^{-2}$ & 0.8011 & 0.5797 & 0.1918 & 0.1325 & $-0.0654$ & 1.0000 & 8.2778 & 0.8438 \\
+\midrule
+Controlled Fusion ($\delta$) & 0 & 0.7928 & 0.6099 & 0.1941 & 0.0988 & 0.0083 & 1.0000 & 8.6528 & 0.8447 \\
+\midrule
+Adaptive Gating ($\eta$) & 0 & 0.7898 & 0.5032 & 0.2895 & 0.1697 & $-0.0943$ & 1.0000 & 8.7750 & 0.8262 \\
+ & $10^{-4}$ & 0.7927 & 0.4671 & 0.2913 & 0.1767 & $-0.0224$ & 1.0000 & 8.3778 & 0.8157 \\
+ & $10^{-3}$ & 0.7912 & 0.5219 & 0.2821 & 0.1793 & $-0.0244$ & 1.0000 & 8.7528 & 0.8233 \\
+ & $10^{-2}$ & 0.7917 & 0.5590 & 0.2856 & 0.1935 & $-0.0366$ & 1.0000 & 8.4861 & 0.8232 \\
+ & 0.1 & 0.7960 & 0.5569 & 0.2537 & 0.1480 & $-0.0856$ & 1.0000 & 8.7833 & 0.8156 \\
+\bottomrule
+\end{tabular*}\par\smallskip
+\parbox{\linewidth}{\scriptsize AUC and MB use all 791 validation admissions. Tabular Permutation SHAP, tabular Gradient SHAP and image Grad-CAM gains use 148 class-balanced admissions. Positive gain favors the explanation ordering over its matched random ordering. LORE uses a nested balanced sample of 60. Coverage includes all attempts. Length and local cross-validated balanced accuracy are averaged within each run over covered cases with a defined value. Controlled Fusion has measured XAI outcomes only at $\delta=0$.}
+\end{table*}

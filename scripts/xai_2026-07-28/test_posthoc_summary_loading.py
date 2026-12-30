@@ -1,23 +1,29 @@
-"""Check notebook summary loading with padded CSVs; write no artifacts."""
+"""Check notebook prediction and faithfulness summaries in memory."""
 import io
 import json
 import os
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+from isic24 import xai_subset as xs
+
 
 def test_posthoc_summary_loading():
-    root = Path(__file__).resolve().parents[2]
     for dataset in ("brset", "cmmd", "isic24", "symile"):
-        check_summary_loading(root / f"notebooks/modality_attendance/{dataset}/{dataset}_modattendance_posthoc.ipynb")
+        check_summary_loading(ROOT / f"notebooks/modality_attendance/{dataset}/{dataset}_modattendance_posthoc.ipynb")
 
 
 def check_summary_loading(notebook):
     cells = ["".join(cell["source"]) for cell in json.loads(notebook.read_text())["cells"]]
     parameters = next(source for source in cells if source.startswith("# @@PARAMETERS@@"))
-    loading = parameters[parameters.index("cf_combined ="):parameters.index('print(f"canonical')]
+    start = parameters.index("cf_combined =")
+    loading = parameters[start:parameters.index("\nprint(", start)]
     gate = next(source for source in cells if source.startswith("# @@GATE_DIAGNOSTICS@@"))
     guard = gate[gate.index("_TRAINED ="):gate.index("all_diag =")]
 
@@ -52,6 +58,54 @@ def check_summary_loading(notebook):
         exec(compile(guard, str(notebook), "exec"), namespace)
 
 
+def test_master_table_exports_saved_faithfulness():
+    art_root = Path("/local/artifacts")
+    registry = pd.DataFrame({
+        "run_id": ["run-8", "run-47"],
+        "run_dir": ["/training/runs/seed_8", "/training/runs/seed_47"],
+        "impl_name": ["adaptive_gating"] * 2,
+        "setting_tag": ["ent1e-01"] * 2,
+        "best_val_auc": [0.8, 0.9],
+    })
+    combined = pd.DataFrame({
+        "run_id": ["run-47", "run-8"],
+        "run_dir": ["/xai/runs/archived_seed_47", "/xai/runs/archived_seed_8"],
+        "faithfulness_gain": [0.36, 0.24],
+        "faithfulness_image_ins_gain": [0.18, 0.06],
+        "grad_faithfulness_joint_del_gain": [0.48, 0.36],
+    })
+    strata = pd.DataFrame([
+        ("run-47", "canonical", "abs", "image", "ins", .2, .2, "all", .10),
+        ("run-8", "canonical", "abs", "image", "ins", .2, .2, "all", .04),
+        ("run-8", "canonical", "abs", "image", "ins", .2, .2, "class_pos", .12),
+        ("run-47", "canonical", "abs", "image", "ins", .6, .6, "all", .18),
+        ("run-8", "canonical", "abs", "image", "ins", .6, .6, "all", .06),
+    ], columns=["run_id", "source", "mode", "method", "direction", "q_max", "q_width",
+                "stratum", "gain_all_n"])
+    inputs = {"combined_faithfulness.csv": combined, "faithfulness_strata.csv": strata}
+
+    for notebook in sorted((ROOT / "notebooks/modality_attendance").glob("*/*posthoc.ipynb")):
+        cells = json.loads(notebook.read_text())["cells"]
+        source = next("".join(c["source"]) for c in cells if c.get("source")
+                      and c["source"][0].startswith("# @@MASTER_TABLE@@"))
+        ns = dict(xs=xs, os=os, ART_PATH=art_root, SUMMARIES_PATH=art_root / "summaries",
+                  CANONICAL={}, N_CANONICAL_RUNS=2, display=lambda frame: None)
+        with patch.object(xs, "build_registry", return_value=registry.copy()), \
+                patch.object(Path, "exists", return_value=True), \
+                patch.object(pd, "read_csv", side_effect=lambda path: inputs[path.name]), \
+                patch.object(os, "makedirs"), patch.object(xs, "stamp_aggregate"), \
+                patch.object(pd.DataFrame, "to_csv", autospec=True) as write:
+            exec(compile(source, str(notebook), "exec"), ns)
+        master, summary = [call.args[0] for call in write.call_args_list]
+        assert master.faithfulness_image_ins_gain.tolist() == [0.06, 0.18]
+        normalized = "faithfulness_canonical_abs_image_ins_gain_q0p2_norm"
+        assert summary[("faithfulness_image_ins_gain", "mean")].iloc[0] == 0.12
+        assert summary[("grad_faithfulness_joint_del_gain", "count")].iloc[0] == 2
+        assert abs(summary[(normalized, "mean")].iloc[0] - 0.35) < 1e-12
+        assert summary[(normalized.replace("0p2", "0p6"), "mean")].iloc[0] == 0.2
+
+
 if __name__ == "__main__":
     test_posthoc_summary_loading()
-    print("PASS: summary loading strips padding, preserves values, and passes the gate guard.")
+    test_master_table_exports_saved_faithfulness()
+    print("PASS: prediction and faithfulness summary loading and export.")

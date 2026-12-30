@@ -673,6 +673,55 @@ def build_registry(canonical, n_expected=None):
     return master
 
 
+def master_result_tables(canonical, art_root, n_expected=None):
+    """Build the run registry and setting summary from saved prediction and XAI results."""
+    from pathlib import Path
+
+    import pandas as pd
+
+    master = build_registry(canonical, n_expected=n_expected)
+    master["run_dir"] = master.run_dir.map(lambda p: run_dir_abs(p, art_root))
+    metrics = [c for c in ("best_val_auc", "brier", "ece", "modality_balance")
+               if c in master.columns]
+    faith_dir = Path(art_root) / _paths.RUNS_DIRNAME / AGGREGATE_DIRNAME
+    combined_path = faith_dir / "combined_faithfulness.csv"
+    if combined_path.exists():
+        combined = pd.read_csv(combined_path).set_index("run_id")
+        gains = [c for c in combined if c.startswith(("faithfulness_", "grad_faithfulness_"))
+                 and c.endswith("_gain")]
+        rankings = [c for c in ("tab_ranking", "grad_tab_ranking") if c in combined]
+        master = master.join(combined[rankings + gains], on="run_id", validate="one_to_one")
+        if not master.faithfulness_gain.notna().any():
+            raise RuntimeError(f"[REGISTRY] {combined_path} matches no canonical run.")
+        complete = master[gains].notna().all(axis=1).sum()
+        print(f"[REGISTRY] Full-window faithfulness: {complete}/{len(master)} complete runs")
+        metrics.extend(gains)
+    else:
+        print("[REGISTRY] Full-window faithfulness unavailable; run @@FAITH_LOOP@@ and refresh.")
+
+    strata_path = faith_dir / "faithfulness_strata.csv"
+    if strata_path.exists():
+        strata = pd.read_csv(strata_path)
+        overall = strata.loc[strata.stratum.eq("all") & strata.run_id.isin(master.run_id)].copy()
+        if overall.empty:
+            raise RuntimeError(f"[REGISTRY] {strata_path} matches no canonical run.")
+        budget = overall.q_max.map(lambda q: f"{q:g}".replace(".", "p"))
+        overall["metric"] = ("faithfulness_" + overall.source + "_" + overall["mode"] + "_"
+                             + overall.method + "_" + overall.direction + "_gain_q" + budget + "_norm")
+        overall["gain_norm"] = overall.gain_all_n / overall.q_width
+        gains = overall.pivot(index="run_id", columns="metric", values="gain_norm")
+        master = master.join(gains, on="run_id", validate="one_to_one")
+        complete = master[gains.columns].notna().all(axis=1).sum()
+        print(f"[REGISTRY] Window-normalized faithfulness: {complete}/{len(master)} complete runs")
+        metrics.extend(gains.columns)
+    else:
+        print("[REGISTRY] Window-normalized faithfulness unavailable; refresh after @@STRATA_SECTION@@ 1/3.")
+
+    summary = master.groupby(["impl_name", "setting_tag"], dropna=False)[metrics].agg(
+        ["mean", "std", "count"])
+    return master, summary
+
+
 ACTIVE_SUBSET_SNAPSHOT = None   # set by `adopt`; the sample every aggregate is computed under
 
 

@@ -306,6 +306,7 @@ class ShapEngine:
         self._explainer = None
         self._wrapped_model = None   # Keras model: [features, images] -> original_model(...)
         self._feature_input_index = 0
+        self.evaluation_batch = None
 
     # ----------------- internal utils ----------------- #
     def _build_wrapped_model(
@@ -345,7 +346,8 @@ class ShapEngine:
         bg_inputs = [bg_features, bg_images]  # [features, images]
 
         if self.use_gradient_explainer:
-            self._explainer = shap.GradientExplainer(self._wrapped_model, bg_inputs)
+            options = {"batch_size": self.evaluation_batch} if self.evaluation_batch else {}
+            self._explainer = shap.GradientExplainer(self._wrapped_model, bg_inputs, **options)
         else:
             self._explainer = shap.explainers.Deep(self._wrapped_model, bg_inputs)
 
@@ -399,7 +401,14 @@ class ShapEngine:
             self._build_explainer(model, bg_features, bg_images)
 
         ex_inputs = [ex_features, ex_images]  # [features, images]
-        preds = self._wrapped_model(ex_inputs).numpy()  # (n_ex, 1)
+        if self.evaluation_batch is None:
+            preds = self._wrapped_model(ex_inputs).numpy()
+        else:
+            batch = self.evaluation_batch
+            preds = np.concatenate([
+                self._wrapped_model([x[start:start + batch] for x in ex_inputs], training=False).numpy()
+                for start in range(0, len(ex_features), batch)
+            ])
 
         # SHAP values: list [phi_features, phi_images]
         shap_values_all_inputs = self._explainer.shap_values(ex_inputs)

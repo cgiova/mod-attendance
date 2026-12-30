@@ -1,0 +1,26 @@
+figure.figsize: 3.55, 2.45
+figure.facecolor: white
+figure.constrained_layout.use: True
+savefig.dpi: 300
+savefig.facecolor: white
+font.family: DejaVu Sans
+font.size: 8
+mathtext.fontset: dejavusans
+axes.facecolor: white
+axes.labelsize: 8
+axes.spines.top: False
+axes.spines.right: False
+axes.linewidth: 0.65
+axes.grid: True
+axes.grid.axis: y
+axes.axisbelow: True
+grid.color: 0.90
+grid.linewidth: 0.5
+xtick.labelsize: 7
+ytick.labelsize: 7
+lines.linewidth: 1.25
+lines.markersize: 3.8
+legend.frameon: False
+legend.fontsize: 7
+legend.handlelength: 1.6
+legend.columnspacing: 1.0

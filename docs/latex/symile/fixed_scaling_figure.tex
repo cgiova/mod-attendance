@@ -1,0 +1,9 @@
+% Source: artifacts/symile/processed/figures/report/fig_fixed_scaling_auc_balance.png.
+\begin{figure}[t]
+\centering
+\IfFileExists{images/fixed_scaling_auc_balance_symile.png}
+  {\includegraphics[width=\linewidth]{images/fixed_scaling_auc_balance_symile.png}}
+  {\includegraphics[width=\linewidth]{artifacts/symile/processed/figures/report/fig_fixed_scaling_auc_balance.png}}
+\caption{Validation AUC (top) and Modality Balance (bottom) across the fixed tabular coefficients on SYMILE. Points and bars give the mean and SD across six seeds per setting. Dashed lines mark Vanilla. The dotted line at 0.5 marks equal ablation dependence. Open squares denote the separately trained image-only and table-only controls. Mean AUC rises across the bimodal grid, while mean MB remains above 0.5 and falls between the two extremes.}
+\label{fig:auc_vs_alpha_vs_balance_symile}
+\end{figure}

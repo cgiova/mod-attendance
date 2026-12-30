@@ -1,0 +1,74 @@
+% B07: artifacts/isic24/enhanced/reports/ISIC24_REPORT.md
+\begin{table*}[!t]
+    \centering
+    \footnotesize
+    \renewcommand{\arraystretch}{1.2}
+    \renewcommand{\tabularxcolumn}[1]{m{#1}}
+    \setlength{\tabcolsep}{4pt}
+    \caption{Stability of the two highest-ranked Gradient SHAP features across attendance settings and training seeds on ISIC24.}
+    \label{tab:feature_stability_isic24}
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}m{0.24\linewidth}*{5}{>{\centering\arraybackslash}X}@{}}
+        \toprule
+        \textbf{Strategy} & \shortstack{\textbf{Adjacent}\\\textbf{settings}} &
+        \shortstack{\textbf{Different seeds}\\\textbf{(same setting)}} &
+        $\boldsymbol{\Delta}$ & \shortstack{\textbf{Positive}\\\textbf{seeds}} & \textbf{Sign $p$} \\
+        \midrule
+        Fixed Scaling       & 0.7194 & 0.4388 & $+0.2806$ & 6/6 & 0.03125 \\
+        Learnable Scaling   & 0.6853 & 0.4634 & $+0.2219$ & 6/6 & 0.03125 \\
+        Loss Regularization & 0.7181 & 0.3869 & $+0.3312$ & 6/6 & 0.03125 \\
+        Adaptive Gating     & 0.6578 & 0.3103 & $+0.3476$ & 6/6 & 0.03125 \\
+        \bottomrule
+    \end{tabularx}
+    \par\vspace{2pt}
+    \parbox{\linewidth}{\scriptsize\textit{Note.} Jaccard overlap compares the top two raw features for the same lesion under two fitted models. Each seed contributes its mean overlap for adjacent bimodal settings and its mean overlap with other seeds at a fixed setting. $\Delta$ is the mean paired difference (adjacent settings minus different seeds). The positive-seed count gives the number of differences above zero. Sign $p$ is the unadjusted two-sided exact sign-test value across six seeds.}
+\end{table*}
+
+% B08: artifacts/isic24/enhanced/reports/ISIC24_REPORT.md
+\begin{table*}[!t]
+    \centering
+    \footnotesize
+    \renewcommand{\arraystretch}{1.2}
+    \renewcommand{\tabularxcolumn}[1]{m{#1}}
+    \setlength{\tabcolsep}{4pt}
+    \caption{Local agreement between Gradient SHAP features and LORE rules at the ISIC24 reference settings.}
+    \label{tab:local_shap_lore_agreement_isic24}
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}m{0.24\linewidth}*{4}{>{\centering\arraybackslash}X}@{}}
+        \toprule
+        \textbf{Strategy} & \shortstack{\textbf{Observed}\\\textbf{Jaccard}} &
+        \shortstack{\textbf{Shuffled-rule}\\\textbf{Jaccard}} &
+        $\boldsymbol{\Delta}$ & \textbf{Sign $p$} \\
+        \midrule
+        Vanilla             & 0.1054 & 0.1110 & $-0.0056$ & 0.68750 \\
+        Fixed Scaling       & 0.0854 & 0.1009 & $-0.0156$ & 0.03125 \\
+        Learnable Scaling   & 0.0828 & 0.0802 & $+0.0026$ & 0.68750 \\
+        Loss Regularization & 0.1161 & 0.1214 & $-0.0053$ & 0.21875 \\
+        Controlled Fusion   & 0.1207 & 0.1125 & $+0.0083$ & 0.68750 \\
+        Adaptive Gating     & 0.1371 & 0.1087 & $+0.0283$ & 0.03125 \\
+        \bottomrule
+    \end{tabularx}
+    \par\vspace{2pt}
+    \parbox{\linewidth}{\scriptsize\textit{Note.} Observed Jaccard compares the top two raw features from Gradient SHAP with the features in the LORE rule for the same lesion. The null randomly reassigns rules across the 48 lesions within each run (200 permutations), preserving empty rules, rule sizes and feature frequencies. $\Delta$ is the mean observed minus shuffled Jaccard across six training seeds. Sign $p$ is the unadjusted two-sided exact sign-test value for the paired seed differences.}
+\end{table*}
+
+% B09: artifacts/isic24/enhanced/runs/_faithfulness/cam_overlap.csv
+\begin{table*}[!t]
+    \centering
+    \footnotesize
+    \renewcommand{\arraystretch}{1.2}
+    \renewcommand{\tabularxcolumn}[1]{m{#1}}
+    \setlength{\tabcolsep}{4pt}
+    \caption{Spatial overlap of Grad-CAM masks across attendance strategies and training seeds at the ISIC24 reference settings.}
+    \label{tab:gradcam_overlap_isic24}
+    \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}m{0.24\linewidth}*{4}{>{\centering\arraybackslash}X}@{}}
+        \toprule
+        \textbf{Mask} & \shortstack{\textbf{Across strategies}\\\textbf{(same seed)}} &
+        \shortstack{\textbf{Different seeds}\\\textbf{(same strategy)}} &
+        $\boldsymbol{\Delta}$ & \textbf{Sign $p$} \\
+        \midrule
+        Top-20\% mask   & 0.5042 & 0.5167 & $-0.0124$ & 0.68750 \\
+        Half-range mask & 0.4423 & 0.4390 & $+0.0033$ & 0.68750 \\
+        \bottomrule
+    \end{tabularx}
+    \par\vspace{2pt}
+    \parbox{\linewidth}{\scriptsize\textit{Note.} Overlap is the intersection over union of two masks for the same lesion. The top-20\% mask selects the highest-ranked cells, and the half-range mask thresholds each map at the midpoint of its activation range. Pairwise median overlaps across lesions are averaged within each seed. $\Delta$ is the mean paired difference (across strategies minus different seeds). Sign $p$ is the unadjusted two-sided exact sign-test value across six seeds.}
+\end{table*}

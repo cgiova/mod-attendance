@@ -563,14 +563,26 @@ def test_notebook():
 def check_notebook(path):
     notebook = json.loads(path.read_text())
     cells = [c for c in notebook["cells"] if c["cell_type"] == "code"]
-    assert len(cells) == 6
+    expected = ["ENV", "PROTOCOL", "TEST_PREDICTIONS", "STATISTICS", "RESULTS", "EXPORT",
+                "ENDPOINT_COVERAGE", "ENDPOINT_CONTRASTS", "HELDOUT_AUC_SENSITIVITY", "POSTHOC_EXPORT"]
+    if path.name.startswith("isic24_"):
+        expected.insert(-1, "ENDPOINT_AUC_VARIANCE")
+    expected.extend(["ENDPOINT_PERF_SETUP", "ENDPOINT_PERF_VALIDATION", "ENDPOINT_PERF_TEST"])
+    assert ["".join(cell["source"]).split("@@")[1] for cell in cells] == expected
     for cell in cells:
         source = "".join(cell["source"])
         compile(source, str(path), "exec")
         assert source.startswith("# @@")
         assert sum(line.lstrip().startswith("#") for line in source.splitlines()) == 1
     text = "\n".join("".join(c["source"]) for c in cells)
-    for call in ("se.freeze_protocol(", "se.predict_test(", "se.analyze_test(", "se.save_results("):
+    name = path.parent.name
+    variant = {"isic24": "enhanced", "brset": "plain"}.get(name, "processed")
+    assert f'ENDPOINT_DATASET = "{name}/{variant}"' in text
+    assert 'perf.run(ENDPOINT_DATASET, "validation")' in text
+    assert 'perf.run(ENDPOINT_DATASET, "test")' in text
+    for call in ("se.freeze_protocol(", "se.predict_test(", "se.analyze_test(", "se.save_results(",
+                 "ep.endpoint_inventory(", "ep.validation_performance(", "ep.xai_contrasts(",
+                 "ep.heldout_sensitivity(", "ep.save_posthoc("):
         assert call in text
     assert "fit(" not in text and "adapt(" not in text and "run_posthoc_xai" not in text
 

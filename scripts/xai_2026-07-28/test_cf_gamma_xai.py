@@ -1,7 +1,7 @@
 """Verify frozen-gamma orchestration with synthetic arrays and mocked artifact I/O."""
 
 import ast
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 import json
 from pathlib import Path
 import sys
@@ -81,12 +81,21 @@ class Model:
 
 
 class GammaTests(unittest.TestCase):
-    def test_complete_grid_pilot_resume_and_cpu_failure(self):
-        for pilot, resumed, fail_cpu in [(False, False, False), (True, False, False),
-                                        (False, True, False), (True, False, True)]:
-            with self.subTest(pilot=pilot, resumed=resumed, fail_cpu=fail_cpu):
+    def test_grid_table_endpoints_pilot_resume_and_cpu_failure(self):
+        cases = [
+            ("full", False), ("full", True), ("pilot", False), ("cpu_failure", False),
+            ("endpoints", False), ("endpoints", True), ("table", False), ("table", True),
+        ]
+        for mode, resumed in cases:
+            with self.subTest(mode=mode, resumed=resumed):
+                fail_cpu = mode == "cpu_failure"
+                pilot = mode == "pilot" or fail_cpu
+                canonical_only = mode in ("endpoints", "table")
                 cf = module()
                 loads, gpu, cpu, writes = [], [], [], []
+                complete = Mock(return_value=resumed)
+                controls = Mock(return_value=[])
+                summaries = Mock(return_value=pd.DataFrame())
 
                 def load(source, device=None):
                     model = Model(device)
@@ -104,6 +113,7 @@ class GammaTests(unittest.TestCase):
                         if fail_cpu:
                             raise RuntimeError("Injected CPU failure")
                     else:
+                        self.assertEqual(args[-1], canonical_only)
                         gpu.append(row)
 
                 cf.xd.load_run_model = Mock(side_effect=load)
@@ -112,37 +122,81 @@ class GammaTests(unittest.TestCase):
                     stack.enter_context(patch.dict(sys.modules, {"keras": SimpleNamespace(backend=backend)}))
                     for name, value in {
                         "_plan": Mock(return_value=(plan((8, 47, 53, 71, 90, 101)), np.array([0, 2]))),
+                        "_runtime_limits": nullcontext,
                         "version": Mock(return_value="test"), "_sha256": Mock(return_value="digest"),
                         "_write_json": Mock(side_effect=lambda path, data: writes.append((path, data))),
-                        "_check_array_sample": Mock(), "_controls": Mock(return_value=[]),
-                        "_complete": Mock(return_value=resumed), "_gpu": Mock(side_effect=check),
+                        "_check_array_sample": Mock(), "_controls": controls,
+                        "_complete": complete, "_gpu": Mock(side_effect=check),
                         "_callbacks": Mock(side_effect=check),
                         "_stage": Mock(side_effect=lambda d, n, p, action: action()),
-                        "_summaries": Mock(return_value=pd.DataFrame()),
+                        "_summaries": summaries,
                     }.items():
                         stack.enter_context(patch.object(cf, name, value))
                     stack.enter_context(patch.object(Path, "exists", return_value=False))
                     stack.enter_context(patch.object(Path, "glob", lambda p, pattern: [p / "best.keras"]))
                     stack.enter_context(patch.object(Path, "mkdir"))
-                    stack.enter_context(patch.object(pd.DataFrame, "to_csv"))
+                    deletion = stack.enter_context(patch.object(cf, "_deletion_summary"))
+                    write_csv = stack.enter_context(patch.object(pd.DataFrame, "to_csv"))
                     stack.enter_context(patch.object(np, "load", return_value=Arrays(s_orig=np.zeros(2))))
                     if fail_cpu:
                         with self.assertRaisesRegex(RuntimeError, "Injected CPU"):
                             cf.run_cf_gamma_xai("/memory/artifacts/demo", "/memory/study", pilot=pilot)
                     else:
-                        cf.run_cf_gamma_xai("/memory/artifacts/demo", "/memory/study", pilot=pilot)
+                        result = cf.run_cf_gamma_xai("/memory/artifacts/demo", "/memory/study", pilot=pilot,
+                                                     endpoints_only=mode == "endpoints", table_only=mode == "table")
                 self.assertEqual(cf.xd.LORE_SA_KWARGS, {"rng_seed": 0, "max_samples": 256})
                 self.assertIsNone(cf.xd.LORE_SA_DEVICE)
-                expected = 3 if pilot else 54
+                expected = {"endpoints": 12, "table": 48, "full": 54}.get(mode, 3)
                 self.assertEqual(len(gpu), 0 if resumed else expected)
                 if resumed:
                     self.assertFalse(loads)
+                    cf.xf._build_faith_subset.assert_not_called()
+                elif canonical_only:
+                    self.assertFalse(cpu)
                 elif not fail_cpu:
                     self.assertEqual(len(cpu), expected)
+                if mode == "endpoints":
+                    self.assertTrue(result.groupby("seed").delta.apply(set).eq(set(cf.ENDPOINT_DELTAS)).all())
+                    self.assertEqual(result.seed.nunique(), 6)
+                if mode == "table":
+                    self.assertIs(result, deletion.return_value)
+                    self.assertEqual(len(deletion.call_args.args[0]), 54)
+                    self.assertTrue(all(data["delta"] != 0 for _, data in writes))
+                if canonical_only:
+                    tested_stages = {call.args[1] for call in complete.call_args_list}
+                    self.assertEqual(tested_stages, {cf.ENDPOINT_GPU_STAGES})
+                    controls.assert_not_called()
+                    summaries.assert_not_called()
+                    write_csv.assert_not_called()
                 if pilot:
                     self.assertEqual({row["delta"] for row in gpu}, {-.5, 0, .5})
                 self.assertEqual(len(writes), expected)
                 self.assertTrue(all("checkpoint_sha256" in data for _, data in writes))
+
+    def test_full_gpu_production_reuses_endpoint_stages(self):
+        cf, model = module(), Model(None)
+        directory = Path("/memory/endpoint")
+        row = plan().iloc[0].to_dict()
+        completed = []
+
+        def stage(path, name, patterns, action):
+            self.assertEqual(path, directory)
+            if name not in completed:
+                action()
+                completed.append(name)
+
+        with patch.object(cf, "_stage", side_effect=stage), \
+             patch.object(cf, "_callbacks") as callbacks, \
+             patch.object(cf, "_permutation") as permutation, patch.object(cf, "_signed") as signed:
+            cf._gpu(model, row, directory, (), canonical_only=True)
+            self.assertEqual(completed, list(cf.ENDPOINT_GPU_STAGES))
+            signed.assert_not_called()
+            cf.xf.explanation_faithfulness.assert_not_called()
+            cf._gpu(model, row, directory, ())
+        self.assertCountEqual(completed, cf.FULL_GPU_STAGES)
+        self.assertEqual([call.args[3] for call in callbacks.call_args_list], [("gradcam",), ("shap",)])
+        permutation.assert_called_once()
+        signed.assert_called_once()
 
     def test_gradient_reads_intervention_arrays(self):
         cf, model = module(), Model(None)
@@ -190,6 +244,30 @@ class GammaTests(unittest.TestCase):
             cf._stage(directory, "faith", ("xai/*.npz",), compute)
             self.assertEqual(compute.call_count, 2)
 
+    def test_legacy_resume_preserves_protocol_constraints(self):
+        cf = module()
+        common = dict(checkpoint_sha256="checkpoint", delta=.5, sample_indices=[0, 2],
+                      versions={"shap": "0.52.0"})
+        saved = dict(common, protocol="frozen-gamma-xai-v1",
+                     source_hashes=dict(cf.LEGACY_SOURCES, xai_driver="same"))
+        current = dict(common, protocol="frozen-gamma-xai-v2",
+                       source_hashes=dict(cf.REVIEWED_SOURCES, cf_xai="new", xai_driver="same"))
+        self.assertEqual(cf._protocol_changes(saved, current), [])
+        self.assertEqual(cf._protocol_changes(saved, dict(current, sample_indices=[0, 1])),
+                         ["sample_indices"])
+        self.assertEqual(cf._protocol_changes(saved, dict(current, checkpoint_sha256="other")),
+                         ["checkpoint_sha256"])
+        changed = dict(current, source_hashes=dict(current["source_hashes"], xai_engines="unknown"))
+        self.assertEqual(cf._protocol_changes(saved, changed), ["source_hashes"])
+        changed = dict(current, source_hashes=dict(current["source_hashes"], xai_driver="unknown"))
+        self.assertEqual(cf._protocol_changes(saved, changed), ["source_hashes"])
+        for producer in (cf.PRE_ENDPOINT_PRODUCER, cf.PRE_TABLE_PRODUCER):
+            previous = dict(current, source_hashes=dict(current["source_hashes"], cf_xai=producer))
+            self.assertEqual(cf._protocol_changes(previous, current), [])
+            self.assertEqual(cf._protocol_changes(previous, changed), ["source_hashes"])
+        unknown = dict(current, source_hashes=dict(current["source_hashes"], cf_xai="unknown"))
+        self.assertEqual(cf._protocol_changes(unknown, current), ["source_hashes"])
+
     def test_plan_rejects_wrong_grid_and_sample(self):
         cf = module()
         root = Path("/memory/artifacts/demo")
@@ -232,6 +310,23 @@ class GammaTests(unittest.TestCase):
             cf._permutation(None, {"best_epoch": 2}, Path("/memory/gamma"),
                             (np.zeros((2, 2)), np.zeros((2, 1)), np.array([0, 1])))
         self.assertIs(cf.xf._logit_np, original)
+
+    def test_permutation_creates_its_directory_without_gradient_shap(self):
+        cf = module()
+        directory = Path("/memory/endpoint")
+        attribution = directory / "xai/shap_tab/aligned_attributions.npz"
+        phi = np.ones((2, 2))
+        cf.xf._logit_np = Mock()
+        cf.xf.aligned_tab_attributions = Mock(return_value=(phi, {}))
+        sample = (np.zeros((2, 2)), np.zeros((2, 1)), np.array([0, 1]))
+        with patch.object(Path, "exists", return_value=False), \
+             patch.object(Path, "mkdir", autospec=True) as mkdir, patch.object(Path, "replace"), \
+             patch.object(np, "savez_compressed") as save, patch.object(np, "load", return_value=Arrays(phi=phi)), \
+             patch.object(cf, "_write_json"), patch.object(cf, "_check_array_sample"):
+            cf._permutation(None, {"best_epoch": 2}, directory, sample)
+        mkdir.assert_called_once_with(attribution.parent, parents=True, exist_ok=True)
+        self.assertEqual(save.call_args.args[0], attribution.with_suffix(".tmp.npz"))
+        self.assertEqual(cf.xf.explanation_faithfulness.call_args.kwargs["methods"], ("tabular", "image", "joint"))
 
     def test_summaries_keep_gamma_and_seed_units(self):
         cf = module()
@@ -294,21 +389,48 @@ class GammaTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Sample identity mismatch"):
                 cf._check_array_sample(Path("/memory/curves.npz"), np.array([0, 2]))
 
-    def test_notebook_calls_are_identical(self):
-        sources = []
+    def test_table_uses_fitted_neutral_and_unnormalized_deletion(self):
+        cf = module()
+        table = plan((8, 47, 53, 71, 90, 101))
+        table["output_dir"] = [f"/memory/interventions/{r.seed}/{r.delta}" for r in table.itertuples()]
+        saved = {}
+        for r in table.itertuples():
+            path = Path(r.source_run_dir if r.delta == 0 else r.output_dir) / "xai/faithfulness/faithfulness.json"
+            saved[path] = dict(subset_fingerprint="sample", q_grid=[0., *cf.xf.FAITH_BUDGETS],
+                               tab_ranking="override", faithfulness_joint_del_gain=r.seed + r.delta,
+                               faithfulness_tabular_del_gain=r.delta, faithfulness_image_del_gain=-r.delta)
+        with patch.object(Path, "read_text", lambda p: json.dumps(saved[p])):
+            result = cf._deletion_summary(table)
+            np.testing.assert_array_equal(result.index, np.arange(-.5, .501, .125))
+            np.testing.assert_allclose(result.joint["mean"], table.seed.mean() + result.index)
+            np.testing.assert_allclose(result.joint["std"], table.seed.drop_duplicates().std())
+            np.testing.assert_allclose(result.tabular["mean"], result.index)
+            np.testing.assert_allclose(result.image["mean"], -result.index)
+            saved[path]["subset_fingerprint"] = "other"
+            with self.assertRaisesRegex(ValueError, "Incompatible canonical"):
+                cf._deletion_summary(table)
+
+    def test_notebooks_select_production_modes_independently(self):
         for name in ["isic24", "brset", "symile", "cmmd"]:
             path = ROOT / "notebooks/modality_attendance" / name / f"{name}_modattendance_posthoc.ipynb"
             cells = json.loads(path.read_text())["cells"]
             index = next(i for i, c in enumerate(cells)
                          if "@@CF_XAI_GAMMA@@" in "".join(c.get("source", [])))
-            cell = cells[index]
             self.assertIn("@@STOP@@", "".join(cells[index-1]["source"]))
-            source = "".join(cell["source"])
-            ast.parse(source)
-            self.assertEqual(sum(line.lstrip().startswith("#") for line in source.splitlines()), 1)
-            self.assertIn('CANONICAL["controlled_fusion"]', source)
-            sources.append(source)
-        self.assertEqual(len(set(sources)), 1)
+            for cell, marker in zip(cells[index:index+2], ("@@CF_XAI_GAMMA@@", "@@CF_XAI_TABLE@@"), strict=True):
+                source = "".join(cell["source"])
+                self.assertTrue(source.startswith(f"# {marker}"))
+                self.assertEqual(sum(line.lstrip().startswith("#") for line in source.splitlines()), 1)
+                run = Mock(return_value=pd.DataFrame())
+                env = dict(ART_PATH=name, CANONICAL={"controlled_fusion": "study"}, display=Mock())
+                with patch.dict(sys.modules, {"isic24.cf_xai": SimpleNamespace(run_cf_gamma_xai=run)}):
+                    exec(compile(source, str(path), "exec"), env)
+                if marker == "@@CF_XAI_TABLE@@":
+                    run.assert_called_once_with(name, "study", table_only=True)
+                else:
+                    flag = env["CF_XAI_ENDPOINTS_ONLY"]
+                    self.assertIsInstance(flag, bool)
+                    run.assert_called_once_with(name, "study", endpoints_only=flag)
 
 
 if __name__ == "__main__":

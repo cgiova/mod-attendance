@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import gc
 import hashlib
 from importlib.metadata import version
@@ -10,8 +11,65 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from threadpoolctl import threadpool_limits
 
 from . import paths, xai_driver as xd, xai_faithfulness as xf, xai_subset as xs
+
+
+EVALUATION_BATCH = 8
+ENDPOINT_DELTAS = (-.5, .5)
+ENDPOINT_GPU_STAGES = ("gradcam", "permutation")
+FULL_GPU_STAGES = ("shap", *ENDPOINT_GPU_STAGES, "gradient_faithfulness", "signed")
+PRE_ENDPOINT_PRODUCER = "4c4010de7c4b9a43fa5d48ac3ca130ae70ac96acbca3d6d04d7bedf522266f05"
+PRE_TABLE_PRODUCER = "ce4794d4845c73545dd37f32886812007a37e8b7a22117409696ae8ab4666ba1"
+LEGACY_SOURCES = {
+    "cf_xai": "82c2829712b5e5b59f66c84dd6f80b8fd9042c2f05c956e01dc486f92331e6bb",
+    "xai_engines": "a9bb24f89074a604f866f48e0c4b39dc98ac9fed9e32ed786749813bf61d4814",
+    "xai_subset": "9b40f9024a6fe832169445055a1b7b4d10969df02317d64576f1f5ca50c94f59",
+}
+REVIEWED_SOURCES = {
+    "xai_engines": "2728b5d7c48d244fb5c0c795383dd22ff63c3994007ded1c45ad56eed073913c",
+    "xai_subset": "3e7a2e6c523e87228f72ab482d6ef161925d371630440bb8d64db947ee1978b8",
+}
+
+
+def _protocol_changes(saved, current):
+    """Allow reviewed source changes that preserve the intervention protocol."""
+    comparable = dict(current)
+    sources = current["source_hashes"]
+    previous = saved.get("source_hashes", {})
+    if saved.get("protocol") == "frozen-gamma-xai-v1":
+        allowed = {name: digest for name, digest in LEGACY_SOURCES.items()
+                   if previous.get(name) == digest
+                   and (name == "cf_xai" or sources[name] == REVIEWED_SOURCES[name])}
+        comparable.update(protocol=saved["protocol"], source_hashes={**sources, **allowed})
+    elif (saved.get("protocol") == "frozen-gamma-xai-v2"
+          and previous.get("cf_xai") in (PRE_ENDPOINT_PRODUCER, PRE_TABLE_PRODUCER)):
+        comparable["source_hashes"] = {**sources, "cf_xai": previous["cf_xai"]}
+    return sorted(key for key in saved.keys() | comparable.keys()
+                  if saved.get(key) != comparable.get(key))
+
+
+@contextmanager
+def _runtime_limits():
+    import tensorflow as tf
+
+    dataset = xf._CTX.validation_ds
+    options = tf.data.Options()
+    options.threading.private_threadpool_size = 2
+    options.threading.max_intra_op_parallelism = 1
+    cv_threads = xf.cv2.getNumThreads()
+    faith_batch = xf.FAITH_EVAL_BATCH
+    with threadpool_limits(limits=2):
+        try:
+            xf.cv2.setNumThreads(1)
+            xf.FAITH_EVAL_BATCH = EVALUATION_BATCH
+            xf._CTX.validation_ds = dataset.with_options(options)
+            yield
+        finally:
+            xf._CTX.validation_ds = dataset
+            xf.FAITH_EVAL_BATCH = faith_batch
+            xf.cv2.setNumThreads(cv_threads)
 
 
 def _sha256(path):
@@ -52,6 +110,8 @@ def _stage(directory, name, patterns, action):
     ledger_path = directory / "completed.json"
     ledger = json.loads(ledger_path.read_text()) if ledger_path.exists() else {}
     ledger[name] = {str(path.relative_to(directory)): _sha256(path) for path in files}
+    ledger.setdefault("_producer", {})[name] = {
+        "cf_xai_sha256": _sha256(Path(__file__)), "evaluation_batch": EVALUATION_BATCH}
     _write_json(ledger_path, ledger)
 
 
@@ -66,6 +126,11 @@ def _check_array_sample(path, indices):
 def _callbacks(model, row, directory, engines, indices):
     callbacks = xd.make_xai_callbacks(
         str(directory), row["base_model_name"], engines=engines)
+    for callback in callbacks:
+        if isinstance(callback, xd.ShapCallback):
+            callback._engine.evaluation_batch = EVALUATION_BATCH
+        elif isinstance(callback, xd.MultiModalGradCAMCallback):
+            callback.batch_size = EVALUATION_BATCH
     status = xd.run_xai_on_best_epoch(
         model, callbacks, int(row["best_epoch"]), float(row["val_auc"]),
         run_dir=str(directory))
@@ -111,6 +176,7 @@ def _permutation(model, row, directory, sample):
             xf._logit_np = original
         if phi.shape != (len(raw), len(xf._CTX.feat_cols)) or not np.isfinite(phi).all():
             raise RuntimeError(f"Invalid Permutation attribution array at {directory}")
+        attribution.parent.mkdir(parents=True, exist_ok=True)
         temporary = attribution.with_suffix(".tmp.npz")
         np.savez_compressed(
             temporary, phi=phi, val_index=xf.FAITH_SUBSET_IDX, labels=labels,
@@ -137,10 +203,11 @@ def _signed(model, row, directory, sample):
         q_maxes=(0.20, 0.60), resume=True, verbose=False)
 
 
-def _gpu(model, row, directory, sample):
+def _gpu(model, row, directory, sample, canonical_only=False):
     indices = xf.FAITH_SUBSET_IDX
-    _stage(directory, "shap", ("xai/shap_tab/epoch_*/*.npz",),
-           lambda: _callbacks(model, row, directory, ("shap",), indices))
+    if not canonical_only:
+        _stage(directory, "shap", ("xai/shap_tab/epoch_*/*.npz",),
+               lambda: _callbacks(model, row, directory, ("shap",), indices))
     _stage(directory, "gradcam", ("xai/gradcam_img/gradcam_arrays_context_*.npz",
                                  "xai/gradcam_img/gradcam_arrays_image_only_*.npz"),
            lambda: _callbacks(model, row, directory, ("gradcam",), indices))
@@ -149,6 +216,8 @@ def _gpu(model, row, directory, sample):
                                      "xai/faithfulness/faithfulness_curves.npz",
                                      "xai/faithfulness/faithfulness.json"),
            lambda: _permutation(model, row, directory, sample))
+    if canonical_only:
+        return
     # The virtual run points the gradient reader to this gamma's SHAP, never the source run.
     _stage(directory, "gradient_faithfulness", ("xai/faith_gradient/faithfulness_curves.npz",
                                               "xai/faith_gradient/faithfulness.json"),
@@ -291,26 +360,61 @@ def _summaries(plan, root):
     return summary
 
 
-def run_cf_gamma_xai(art_path, study_dir, *, pilot=False):
-    """Produce the full frozen-gamma XAI grid; resume verified completed stages.
+def _deletion_summary(plan):
+    """Unnormalized Deletion gains at Q=0.60, using the fitted run at neutral."""
+    methods = ("joint", "tabular", "image")
+    rows = []
+    for row in plan.itertuples():
+        directory = Path(row.source_run_dir if row.delta == 0 else row.output_dir)
+        path = directory / "xai/faithfulness/faithfulness.json"
+        data = json.loads(path.read_text())
+        gains = [data[f"faithfulness_{method}_del_gain"] for method in methods]
+        if (data["subset_fingerprint"] != xf.ACTIVE_SUBSET_FINGERPRINT
+                or data["q_grid"] != [0., *xf.FAITH_BUDGETS] or data["q_grid"][-1] != .6
+                or data["tab_ranking"] != "override" or not np.isfinite(gains).all()):
+            raise ValueError(f"Incompatible canonical Deletion gains: {path}")
+        rows.append((row.delta, *gains))
+    return pd.DataFrame(rows, columns=["delta", *methods]).groupby("delta").agg(["mean", "std"])
+
+
+def run_cf_gamma_xai(art_path, study_dir, *, endpoints_only=False, table_only=False, pilot=False):
+    """Produce frozen-gamma XAI and resume verified completed stages.
 
     Setup through @@SETUP_XAI@@ must already adopt the canonical XAI sample.
-    The nested LORE sample and predictive grid are read from existing study outputs.
+    Endpoints-only runs Grad-CAM and canonical faithfulness at both extremes for
+    every seed and returns their coverage. Table-only extends these stages to
+    all nonneutral settings and returns the nine-setting Deletion summary in memory.
+    Full production also runs the other explanation stages and writes the grid summaries.
     A pilot uses the first seed at neutral and both extremes. Full production evaluates
     all nine settings, including a fresh seeded neutral for internally matched LORE.
     """
+    if sum((endpoints_only, table_only, pilot)) > 1:
+        raise ValueError("Choose one of endpoints_only, table_only or pilot")
+    with _runtime_limits():
+        return _run_cf_gamma_xai(art_path, study_dir, endpoints_only=endpoints_only,
+                                 table_only=table_only, pilot=pilot)
+
+
+def _run_cf_gamma_xai(art_path, study_dir, *, endpoints_only, table_only, pilot):
     import keras
 
     plan, lore_indices = _plan(art_path, study_dir)
-    if pilot:
-        plan = plan.loc[plan.seed.eq(plan.seed.min()) & plan.delta.isin([-.5, 0, .5])].copy()
+    if endpoints_only:
+        mode = "ENDPOINTS"
+        plan = plan.loc[plan.delta.isin(ENDPOINT_DELTAS)].copy()
+    elif pilot:
+        mode = "PILOT"
+        plan = plan.loc[plan.seed.eq(plan.seed.min()) & plan.delta.isin((*ENDPOINT_DELTAS, 0.))].copy()
+    else:
+        mode = "TABLE" if table_only else "FULL GRID"
     root = Path(art_path).resolve() / "interventions" / "controlled_fusion" / Path(study_dir).name
     plan["output_dir"] = [str(root / f"seed_{int(s)}" / tag)
                           for s, tag in zip(plan.seed, plan.setting_tag)]
+    jobs = plan.loc[plan.delta.ne(0)] if table_only else plan
     methods = {name: _sha256(Path(__file__).with_name(name + ".py")) for name in
                ("cf_xai", "xai_faithfulness", "xai_engines", "xai_driver", "xai_lore_sa", "xai_subset")}
     common = dict(
-        protocol="frozen-gamma-xai-v1", source_hashes=methods,
+        protocol="frozen-gamma-xai-v2", source_hashes=methods,
         versions={name: version(name) for name in ("keras", "tensorflow", "shap", "lore-sa", "numpy")},
         feature_space=xf._CTX.feature_space_fingerprint,
         sample_fingerprint=xf.ACTIVE_SUBSET_FINGERPRINT,
@@ -324,7 +428,7 @@ def run_cf_gamma_xai(art_path, study_dir, *, pilot=False):
                           random_draws=xf.FAITH_N_RANDOM, blur_sigma=xf.FAITH_BLUR_SIGMA,
                           image_replace=xf.FAITH_IMG_REPLACE, insertion=xf.FAITH_DO_INSERTION,
                           permutation_seed=0, background="baseline"))
-    for source_dir, group in plan.groupby("source_run_dir", sort=False):
+    for source_dir, group in jobs.groupby("source_run_dir", sort=False):
         checkpoints = list((Path(source_dir) / "checkpoints").glob("best_*.keras"))
         if len(checkpoints) != 1:
             raise ValueError(f"Expected exactly one selected checkpoint under {source_dir}")
@@ -336,43 +440,54 @@ def run_cf_gamma_xai(art_path, study_dir, *, pilot=False):
                         "checkpoint_sha256": digest}
             path = directory / "protocol.json"
             if path.exists():
-                if json.loads(path.read_text()) != protocol:
-                    raise RuntimeError(f"Intervention protocol changed; existing outputs are protected: {path}")
+                changed = _protocol_changes(json.loads(path.read_text()), protocol)
+                if changed:
+                    raise RuntimeError(f"Intervention protocol changed ({', '.join(changed)}); "
+                                       f"existing outputs are protected: {path}")
             else:
                 if directory.exists() and any(directory.iterdir()):
                     raise RuntimeError(f"Unidentified intervention outputs: {directory}")
                 directory.mkdir(parents=True, exist_ok=True)
                 _write_json(path, protocol)
-    print(f"[CF XAI] {'PILOT' if pilot else 'FULL GRID'}: {len(plan)} settings; {root}", flush=True)
-    sample = xf._build_faith_subset()
-    encoded = xf._encode_raw(sample[0])
+    print(f"[CF XAI] {mode}: {len(jobs)} settings; {root}", flush=True)
+    canonical_only = endpoints_only or table_only
+    required = ENDPOINT_GPU_STAGES if canonical_only else FULL_GPU_STAGES
+    sample = None
     controls = []
-    for source_dir, group in plan.groupby("source_run_dir", sort=False):
-        if all(_complete(Path(d), ("shap", "gradcam", "permutation", "gradient_faithfulness", "signed"))
-               for d in group.output_dir):
+    for source_dir, group in jobs.groupby("source_run_dir", sort=False):
+        pending = group.loc[[not _complete(Path(d), required) for d in group.output_dir]]
+        if not pending.empty:
+            if sample is None:
+                sample = xf._build_faith_subset()
+                encoded = xf._encode_raw(sample[0])
+            model, _ = xd.load_run_model(source_dir)
+            try:
+                fusion = model.get_layer("fusion_with_gamma")
+                fusion.gamma_img.assign(1.)
+                fusion.gamma_tab.assign(1.)
+                canonical = Path(source_dir) / "xai/faithfulness/faithfulness_curves.npz"
+                _check_array_sample(canonical, xf.FAITH_SUBSET_IDX)
+                with np.load(canonical) as saved:
+                    np.testing.assert_allclose(xf._score_logit(model, encoded, sample[1]),
+                                               saved["s_orig"], rtol=1e-4, atol=1e-3,
+                                               err_msg="Neutral checkpoint predictions do not reproduce")
+                ordered = pending.assign(_distance=pending.delta.abs()).sort_values(["_distance", "delta"])
+                for row in ordered.to_dict("records"):
+                    fusion.gamma_img.assign(float(row["gamma_img"]))
+                    fusion.gamma_tab.assign(float(row["gamma_tab"]))
+                    _gpu(model, row, Path(row["output_dir"]), sample, canonical_only)
+            finally:
+                del model
+                keras.backend.clear_session()
+                gc.collect()
+        if not canonical_only:
             controls.extend(_controls(group.to_dict("records")))
-            continue
-        model, _ = xd.load_run_model(source_dir)
-        try:
-            fusion = model.get_layer("fusion_with_gamma")
-            fusion.gamma_img.assign(1.)
-            fusion.gamma_tab.assign(1.)
-            canonical = Path(source_dir) / "xai/faithfulness/faithfulness_curves.npz"
-            _check_array_sample(canonical, xf.FAITH_SUBSET_IDX)
-            with np.load(canonical) as saved:
-                np.testing.assert_allclose(xf._score_logit(model, encoded, sample[1]),
-                                           saved["s_orig"], rtol=1e-4, atol=1e-3,
-                                           err_msg="Neutral checkpoint predictions do not reproduce")
-            ordered = group.assign(_distance=group.delta.abs()).sort_values(["_distance", "delta"])
-            for row in ordered.to_dict("records"):
-                fusion.gamma_img.assign(float(row["gamma_img"]))
-                fusion.gamma_tab.assign(float(row["gamma_tab"]))
-                _gpu(model, row, Path(row["output_dir"]), sample)
-            controls.extend(_controls(group.to_dict("records")))
-        finally:
-            del model
-            keras.backend.clear_session()
-            gc.collect()
+    if table_only:
+        return _deletion_summary(plan)
+    if endpoints_only:
+        print(f"[CF XAI] complete: {len(plan)} endpoints; curves under {root}", flush=True)
+        return plan[["seed", "delta", "gamma_img", "gamma_tab", "output_dir"]].reset_index(drop=True)
+
     pd.DataFrame(controls).to_csv(root / ("pilot_structural_controls.csv" if pilot else "structural_controls.csv"), index=False)
     previous_lore, previous_device = xd.LORE_SA_KWARGS.copy(), xd.LORE_SA_DEVICE
     try:
